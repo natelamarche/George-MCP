@@ -6,6 +6,8 @@ export const MANUAL_URL =
   process.env.GEORGE_MANUAL_URL ?? "https://student.cs.uwaterloo.ca/~se212/george/george-docs-1/";
 const CACHE_DIR = process.env.GEORGE_CACHE_DIR ?? join(homedir(), ".cache", "george-mcp");
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// Bump when htmlToText changes, so text cached by an older converter is refetched.
+const CACHE_VERSION = 3;
 
 export const TOPICS = {
   introduction: { page: "index.html", title: "Introduction" },
@@ -33,7 +35,10 @@ function decodeEntities(s) {
     .replace(/&([a-z]+);/gi, (m, name) => ENTITIES[name.toLowerCase()] ?? m);
 }
 
-const inline = (s) => decodeEntities(s.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+// A tag starts with a letter, so George operators such as <-> and <=> are text.
+const TAG = /<\/?[a-z][^>]*>/gi;
+
+const inline = (s) => decodeEntities(s.replace(TAG, "")).replace(/\s+/g, " ").trim();
 
 export function htmlToText(html) {
   // Every page repeats the site navigation before its first <h2>.
@@ -45,15 +50,17 @@ export function htmlToText(html) {
   const stash = (text) => `\u0000${blocks.push(text) - 1}\u0000`;
 
   s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, body) => {
-    const code = decodeEntities(body.replace(/<[^>]+>/g, "")).replace(/^\n+|\s+$/g, "");
+    const code = decodeEntities(body.replace(TAG, "")).replace(/^\n+|\s+$/g, "");
     return stash(`\n\n${code.split("\n").map((l) => `    ${l}`).join("\n")}\n\n`);
   });
 
   s = s.replace(/<table[^>]*>([\s\S]*?)<\/table>/gi, (_, body) => {
     const rows = body
-      .split(/<tr[^>]*>/i)
+      .split(/<\/?tr[^>]*>/i)
       .map((row) => [...row.matchAll(/<t[hd][^>]*>([\s\S]*?)(?=<t[hd][\s>]|<\/tr>|$)/gi)].map((c) => inline(c[1])))
       .filter((cells) => cells.some(Boolean));
+    // Code blocks do not fit on a row, so a table of them becomes a list of blocks.
+    if (body.includes("\u0000")) return stash(`\n\n${rows.flat().join("\n\n")}\n\n`);
     return stash(`\n\n${rows.map((cells) => `  ${cells.join(" | ")}`).join("\n")}\n\n`);
   });
 
@@ -61,7 +68,7 @@ export function htmlToText(html) {
     .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, n, t) => `\n\n${"#".repeat(Number(n))} ${inline(t)}\n\n`)
     .replace(/<li[^>]*>/gi, "\n- ")
     .replace(/<(p|br|div|ul|ol|\/ul|\/ol|\/div|\/li)[^>]*>/gi, "\n\n")
-    .replace(/<[^>]+>/g, "");
+    .replace(TAG, "");
 
   s = decodeEntities(s)
     .split(/\n{2,}/)
@@ -70,12 +77,14 @@ export function htmlToText(html) {
     .join("\n\n")
     .replace(/^- *\n\n/gm, "- ");
 
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[Number(i)]).replace(/\n{3,}/g, "\n\n").trim();
+  const restore = (t) => t.replace(/\u0000(\d+)\u0000/g, (_, i) => restore(blocks[Number(i)]));
+  return restore(s).replace(/\n{3,}/g, "\n\n").trim();
 }
 
 async function readCache(topic) {
   try {
-    const { fetchedAt, text } = JSON.parse(await readFile(join(CACHE_DIR, `${topic}.json`), "utf8"));
+    const { version, fetchedAt, text } = JSON.parse(await readFile(join(CACHE_DIR, `${topic}.json`), "utf8"));
+    if (version !== CACHE_VERSION) return null;
     return { text, fresh: Date.now() - fetchedAt < CACHE_TTL_MS };
   } catch {
     return null;
@@ -97,7 +106,7 @@ export async function getTopic(topic, { fetchImpl = fetch, useCache = true } = {
     const text = `${htmlToText(html)}\n\nSource: ${url}`;
     if (useCache) {
       await mkdir(CACHE_DIR, { recursive: true });
-      await writeFile(join(CACHE_DIR, `${topic}.json`), JSON.stringify({ fetchedAt: Date.now(), text }));
+      await writeFile(join(CACHE_DIR, `${topic}.json`), JSON.stringify({ version: CACHE_VERSION, fetchedAt: Date.now(), text }));
     }
     return text;
   } catch (err) {
