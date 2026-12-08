@@ -16,16 +16,28 @@ export function parseFeedback(text) {
   const syntaxError = /Input file had syntax errors/i.test(text);
 
   const parts = [];
+  const messages = [];
   let current = null;
+  // George wraps long errors over several lines; `last` is the list the wrapped lines belong to.
+  let last = null;
   for (const line of lines) {
     const heading = line.match(/^#q\s+(\S+),\s*part\s+(\d+),\s*#check\s+(\S+)/);
     if (heading) {
       current = { question: heading[1], part: Number(heading[2]), check: heading[3], errors: [], comments: [] };
       parts.push(current);
+      last = null;
     } else if (current && line.startsWith("-- Error")) {
-      current.errors.push(line.replace(/^-- Error:?\s*/, ""));
+      current.errors.push(line.replace(/^-- Error:?\s*/, "").trimEnd());
+      last = current.errors;
     } else if (current && line.startsWith("++ Comment")) {
-      current.comments.push(line.replace(/^\+\+ Comment:?\s*/, ""));
+      current.comments.push(line.replace(/^\+\+ Comment:?\s*/, "").trimEnd());
+      last = current.comments;
+    } else if (!line.trim() || line.startsWith("+-+-+")) {
+      continue;
+    } else if (!current) {
+      messages.push(line.trim().replace(/^-- Error:?\s*/, ""));
+    } else if (last) {
+      last[last.length - 1] += `\n${line.trim()}`;
     }
   }
 
@@ -35,12 +47,15 @@ export function parseFeedback(text) {
     passed: !syntaxError && errorCount === 0 && parts.length > 0,
     syntaxError,
     errorCount,
+    messages,
     parts: parts.map((p) => ({ ...p, passed: p.errors.length === 0 })),
   };
 }
 
 export async function check(source, { keepUser = false, fetchImpl = fetch } = {}) {
-  const body = keepUser ? source : anonymize(source);
+  // George crashes on a byte-order mark, which Windows editors add to UTF-8 files.
+  const text = source.replace(/^\uFEFF/, "");
+  const body = keepUser ? text : anonymize(text);
   if (Buffer.byteLength(body, "utf8") > MAX_BYTES) {
     throw new Error(`Input is larger than George's ${MAX_BYTES / 1024} KB limit`);
   }
@@ -54,6 +69,9 @@ export async function check(source, { keepUser = false, fetchImpl = fetch } = {}
   const feedback = await res.text();
   if (!res.ok) {
     throw new Error(`George returned HTTP ${res.status}: ${feedback.slice(0, 300)}`);
+  }
+  if (/^\s*Oops! Something went wrong/.test(feedback)) {
+    throw new Error(`George crashed on this input instead of checking it: ${feedback.trim().replace(/\s*\n\s*/g, " ").slice(0, 300)}`);
   }
   return { feedback, summary: parseFeedback(feedback) };
 }
