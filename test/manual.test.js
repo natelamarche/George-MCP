@@ -26,6 +26,36 @@ test("htmlToText drops the navigation and keeps structure", () => {
   assert.match(text, /- first item\n\n- second item/);
 });
 
+test("htmlToText keeps operators that look like tags", () => {
+  const text = htmlToText(`<h2>TP</h2><p>a line that includes <->. Also a <=> b and x < y, y > z.
+<pre>
+!(p & q) <->  !p | !q
+<b>p</b> <=> q
+</pre>
+<table><tr><td>p <=> q</td><td>iff</td></tr></table>`);
+  assert.match(text, /a line that includes <->\. Also a <=> b and x < y, y > z\./);
+  assert.match(text, /^    !\(p & q\) <->  !p \| !q\n    p <=> q$/m);
+  assert.match(text, /p <=> q \| iff/);
+});
+
+test("htmlToText keeps code blocks inside tables and tolerates a missing <tr>", () => {
+  const text = htmlToText(`<h2>PC</h2>
+<table><tr><td><pre>
+proc (args) {
+   ...
+}
+</pre></td><td><pre>
+fun (args) {
+}
+</pre></td></tr></table>
+<table><tr><th>Syntax</th><th>Meaning</th></tr>
+<th>!</th><td>operator not</td></tr>
+<tr><th>&</th><td>operator and</td></tr></table>`);
+  assert.ok(!text.includes("\u0000"));
+  assert.match(text, /^    proc \(args\) {\n       \.\.\.\n    }\n\n    fun \(args\) {\n    }$/m);
+  assert.match(text, /^  Syntax \| Meaning\n  ! \| operator not\n  & \| operator and$/m);
+});
+
 test("getTopic fetches the right page and appends its source", async () => {
   let seen;
   const fetchImpl = async (url) => ((seen = url), new Response(PAGE));
